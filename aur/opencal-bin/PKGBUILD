@@ -2,7 +2,7 @@
 
 pkgname=opencal-bin
 _pkgname=opencal
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Local calendar and task manager for GTK 4 with command-based sync, plus libopencal for C and Rust (prebuilt)'
 arch=('x86_64')
@@ -10,11 +10,12 @@ url='https://github.com/TheElevatedOne/opencal'
 license=('GPL-3.0-or-later')
 depends=(
   'cairo'
-  'gcc-libs'
   'glib2'
   'glibc'
   'graphene'
   'gtk4'
+  'hicolor-icon-theme'
+  'libgcc'
   'pango'
 )
 optdepends=(
@@ -29,7 +30,7 @@ conflicts=("$_pkgname")
 # Built and stripped on Arch Linux by the upstream release workflow. Tags have no "v".
 options=('!debug' '!strip')
 source=("$_pkgname-$pkgver-linux-x86_64.tar.gz::$url/releases/download/$pkgver/$_pkgname-$pkgver-linux-x86_64.tar.gz")
-sha256sums=('f322015c979a1bf313a4f0d2720e995a0e457280f1e6b4adf502b705a8c69cf2')
+sha256sums=('549e4632df5e3a4b3de8cc2a2808372c825a64816c99076623950aa19310318d')
 
 package() {
   cd "$_pkgname-$pkgver-linux-$CARCH"
