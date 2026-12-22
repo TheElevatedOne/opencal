@@ -1,6 +1,12 @@
 /* opencal: layout of its own widgets. Colours, corners and fonts come from the GTK theme (its
    named colours); only the calendars' colours are added at run time (.cal-N classes). */
 
+.view-title {
+  font-size: 1.3em;
+  font-weight: 700;
+  margin: 8px 12px;
+}
+
 .statusbar {
   padding: 3px 10px;
   border-top: 1px solid @borders;

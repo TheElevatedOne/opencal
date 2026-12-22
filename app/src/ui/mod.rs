@@ -320,7 +320,8 @@ impl App {
                 .tooltip_text("Next (Page Down)")
                 .build(),
         );
-        self.title.add_css_class("title");
+        self.title.add_css_class("view-title");
+        self.title.set_xalign(0.0);
         self.title.set_ellipsize(gtk::pango::EllipsizeMode::End);
 
         let views = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -409,11 +410,10 @@ impl App {
         bar.pack_start(&sidebar_toggle);
         bar.pack_start(&new_button);
         bar.pack_start(&nav);
-        bar.set_title_widget(Some(&self.title));
+        bar.set_title_widget(Some(&views));
         bar.pack_end(&menu_button);
         bar.pack_end(&sync_button);
         bar.pack_end(&search_button);
-        bar.pack_end(&views);
         bar.pack_end(&self.spinner);
         self.window.set_titlebar(Some(&bar));
 
@@ -528,11 +528,16 @@ impl App {
         self.stack.add_named(&found.widget, Some("search"));
         *self.search_view.borrow_mut() = Some(found);
 
+        // The shown period ("December 2026") above the view.
+        let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        main.append(&self.title);
+        main.append(&self.stack);
+
         // Drag the divider to resize the sidebar.
         let body = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
             .start_child(&self.sidebar)
-            .end_child(&self.stack)
+            .end_child(&main)
             .resize_start_child(false)
             .shrink_start_child(false)
             .shrink_end_child(false)
@@ -805,6 +810,8 @@ impl App {
             View::Tasks => "Tasks".to_string(),
         };
         self.title.set_label(&title);
+        self.title
+            .set_visible(self.view.get() != View::Tasks && !self.searching());
         if widgets::from_glib_date(&self.mini.date()) != d {
             self.mini.select_day(&widgets::glib_date(d));
         }
@@ -845,6 +852,7 @@ impl App {
             return Vec::new();
         }
         self.stack.set_visible_child_name("search");
+        self.title.set_visible(false);
         self.search_view
             .borrow()
             .as_ref()
