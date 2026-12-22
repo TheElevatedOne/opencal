@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>org.opencal.OpenCal</id>
+  <id>io.github.theelevatedone.opencal</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <name>opencal</name>
@@ -16,12 +16,13 @@
       <li>Day, week, month, agenda and task views</li>
       <li>Several calendars with colours</li>
       <li>Repeating events, all-day and multi-day events, tasks with due dates and priorities</li>
-      <li>Drag to create, move and resize events</li>
+      <li>Drag to create, move and resize events; change one occurrence of a repeating event</li>
+      <li>Reminders, search and undo</li>
       <li>Import and export of iCalendar files</li>
       <li>A C and Rust library (libopencal) for other programs</li>
     </ul>
   </description>
-  <launchable type="desktop-id">org.opencal.OpenCal.desktop</launchable>
+  <launchable type="desktop-id">opencal.desktop</launchable>
   <url type="homepage">https://github.com/TheElevatedOne/opencal</url>
   <url type="bugtracker">https://github.com/TheElevatedOne/opencal/issues</url>
   <developer id="io.github.theelevatedone">
@@ -37,6 +38,13 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0" date="2026-12-22">
+      <description>
+        <p>Search, undo, a reminder time for each entry, editing one occurrence of a repeating
+        event, week numbers and shell completions. opencal now follows the GTK theme and has
+        header bars.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-11-16">
       <description>
         <p>First release.</p>

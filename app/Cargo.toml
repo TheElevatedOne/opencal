@@ -16,6 +16,8 @@ opencal-core = { path = "../core" }
 anyhow.workspace = true
 chrono.workspace = true
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+# Only to set the Wayland app_id (window class) to "opencal".
+gdk4-wayland = { version = "0.11", features = ["v4_12"] }
 pangocairo = "0.22"
 async-channel = "2"
 # Tray icon (StatusNotifierItem); its own thread, no async runtime needed.

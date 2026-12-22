@@ -1,0 +1,16 @@
+# fish completion for opencal
+complete -c opencal -f
+complete -c opencal -l profile -r -a '(__fish_complete_directories)' -d 'Keep settings and the calendar in DIR'
+complete -c opencal -l background -d 'Start in the tray without opening the window'
+complete -c opencal -l sync -d 'Run the configured sync and print the changes'
+complete -c opencal -l merge -r -F -d 'Merge another opencal calendar file into yours'
+complete -c opencal -l import -r -F -d 'Import an .ics file into a new calendar'
+complete -c opencal -l export -r -F -d 'Export events and tasks as plain .ics ("-" = standard output)'
+complete -c opencal -l agenda -x -a '1 3 7 14 30' -d 'Print the next DAYS days (default 7)'
+complete -c opencal -l add-task -x -d 'Add a task to the first calendar'
+complete -c opencal -l path -d 'Print the path of the calendar file'
+complete -c opencal -l self-test -d 'Check the store and build every view without showing them'
+complete -c opencal -l screenshot -r -F -d 'Save a PNG of the window with example data'
+complete -c opencal -n '__fish_seen_subcommand_from --screenshot' -a 'day week month agenda tasks'
+complete -c opencal -s h -l help -d 'Show the help'
+complete -c opencal -s V -l version -d 'Show the version'

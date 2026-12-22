@@ -1,0 +1,16 @@
+#compdef opencal
+
+_arguments -s \
+  '--profile[keep settings and the calendar in DIR]:directory:_files -/' \
+  '(- *)'{-h,--help}'[show the help]' \
+  '(- *)'{-V,--version}'[show the version]' \
+  '(--sync --merge --import --export --agenda --add-task --path --self-test --screenshot)--background[start in the tray without opening the window]' \
+  '(--background --merge --import --export --agenda --add-task --path --self-test --screenshot)--sync[run the configured sync and print the changes]' \
+  '(--background --sync --import --export --agenda --add-task --path --self-test --screenshot)--merge[merge another opencal calendar file into yours]:calendar file:_files -g "*.(ics|ical)"' \
+  '(--background --sync --merge --export --agenda --add-task --path --self-test --screenshot)--import[import an .ics file into a new calendar]:iCalendar file:_files -g "*.(ics|ical)"' \
+  '(--background --sync --merge --import --agenda --add-task --path --self-test --screenshot)--export[export events and tasks as plain .ics ("-" = standard output)]:output file:_files -g "*.(ics|ical)"' \
+  '(--background --sync --merge --import --export --add-task --path --self-test --screenshot)--agenda[print the next DAYS days (default 7)]::days:(1 3 7 14 30)' \
+  '(--background --sync --merge --import --export --agenda --path --self-test --screenshot)--add-task[add a task to the first calendar]:task text:' \
+  '(--background --sync --merge --import --export --agenda --add-task --self-test --screenshot)--path[print the path of the calendar file]' \
+  '(--background --sync --merge --import --export --agenda --add-task --path --screenshot)--self-test[check the store and build every view without showing them]' \
+  '(--background --sync --merge --import --export --agenda --add-task --path --self-test)--screenshot[save a PNG of the window with example data]:PNG file:_files -g "*.png":view:(day week month agenda tasks)'

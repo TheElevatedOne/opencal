@@ -15,7 +15,9 @@
  *        "description":"","location":"","start":"2026-11-16T10:00:00","end":"…",
  *        "due":null,"rrule":"FREQ=WEEKLY;BYDAY=MO","exdates":[],"priority":0,
  *        "completed":null,"completion_modified":null,"created":"…Z","modified":"…Z",
- *        "sequence":0,"deleted":null,"extra":[]}
+ *        "sequence":0,"deleted":null,"alarms":[10],"extra":[]}
+ *      "alarms" are reminders in minutes before the start (tasks: before the due time):
+ *      null = the application's default reminder, [] = none.
  *   - Changes stay in memory until opencal_store_save(). Save to the path from
  *     opencal_default_path() to change the calendar the opencal app shows; a
  *     running opencal reloads the file when it changes.

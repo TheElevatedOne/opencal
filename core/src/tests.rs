@@ -21,8 +21,10 @@ fn sample() -> Store {
         at(2026, 11, 16, 11),
     );
     e.description = "Line one\nLine two with a very long text that will certainly need folding because it is long ✓ ✓ ✓ ✓".into();
+    e.alarms = Some(vec![15, 1440]);
+    // An alarm opencal can't show itself stays in the file as it is.
     e.extra.push("BEGIN:VALARM".into());
-    e.extra.push("ACTION:DISPLAY".into());
+    e.extra.push("ACTION:EMAIL".into());
     e.extra.push("TRIGGER:-PT15M".into());
     e.extra.push("END:VALARM".into());
     s.add_item(e);
@@ -32,6 +34,7 @@ fn sample() -> Store {
         Some(When::Date(d(2026, 11, 17))),
     );
     t.set_completed(true);
+    t.alarms = Some(Vec::new());
     s.add_item(t);
     let mut w = Item::new_event(
         DEFAULT_CALENDAR,
@@ -192,6 +195,73 @@ BEGIN:VEVENT\r\nUID:x2\r\nDTSTART;VALUE=DATE:20260311\r\nSUMMARY:Holiday\r\nEND:
 }
 
 #[test]
+fn reminders_from_valarm() {
+    let text = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a1\r\nDTSTART:20260310T090000\r\nSUMMARY:A\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\n\
+BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-P1D\r\nEND:VALARM\r\n\
+BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20260309T080000Z\r\nEND:VALARM\r\nEND:VEVENT\r\n\
+BEGIN:VTODO\r\nUID:t1\r\nDUE:20260310T170000\r\nSUMMARY:T\r\nX-OPENCAL-NO-REMINDER:TRUE\r\nEND:VTODO\r\n\
+END:VCALENDAR\r\n";
+    let s = ics::parse(text).unwrap();
+    assert_eq!(s.items["a1"].alarms, Some(vec![30, 1440]));
+    // The alarm at a fixed time is kept as it is.
+    assert_eq!(s.items["a1"].extra.len(), 4);
+    assert_eq!(s.items["t1"].alarms, Some(vec![]));
+    let out = ics::write(&s);
+    assert!(out.contains("TRIGGER:-PT30M\r\n") && out.contains("TRIGGER:-P1D\r\n"));
+    assert_eq!(ics::parse(&out).unwrap(), s);
+}
+
+#[test]
+fn changed_occurrence_becomes_its_own_event() {
+    let text = "BEGIN:VCALENDAR\r\n\
+BEGIN:VEVENT\r\nUID:s1\r\nDTSTART:20260302T090000\r\nDTEND:20260302T100000\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\n\
+SUMMARY:Weekly\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:s1\r\nRECURRENCE-ID:20260309T090000\r\nDTSTART:20260309T140000\r\n\
+DTEND:20260309T150000\r\nSUMMARY:Weekly (moved)\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:s1\r\nRECURRENCE-ID:20260316T090000\r\nDTSTART:20260316T090000\r\n\
+STATUS:CANCELLED\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let s = ics::parse(text).unwrap();
+    assert_eq!(s.items.len(), 2);
+    assert_eq!(s.items["s1"].exdates.len(), 2);
+    let occ = recur::occurrences(&s, d(2026, 3, 1), d(2026, 4, 1), &Default::default());
+    let starts: Vec<_> = occ.iter().map(|o| (o.start, o.summary.as_str())).collect();
+    assert_eq!(
+        starts,
+        vec![
+            (at(2026, 3, 2, 9).naive(), "Weekly"),
+            (at(2026, 3, 9, 14).naive(), "Weekly (moved)"),
+            (at(2026, 3, 23, 9).naive(), "Weekly"),
+        ]
+    );
+    // Importing the same file again changes nothing.
+    let mut again = s.clone();
+    assert_eq!(ics::import(&mut again, text, DEFAULT_CALENDAR).unwrap(), 0);
+}
+
+#[test]
+fn one_occurrence_can_be_detached() {
+    let mut s = sample();
+    let uid = s
+        .items
+        .values()
+        .find(|i| i.summary == "Gym")
+        .unwrap()
+        .uid
+        .clone();
+    let occ = at(2026, 11, 5, 18).naive();
+    let mut copy = s.items[&uid].occurrence_copy(occ);
+    copy.summary = "Gym (short)".into();
+    s.items.get_mut(&uid).unwrap().exclude_occurrence(occ);
+    s.add_item(copy);
+    let all = recur::occurrences(&s, d(2026, 11, 5), d(2026, 11, 6), &Default::default());
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].summary, "Gym (short)");
+    assert_eq!(all[0].end - all[0].start, Duration::hours(1));
+    assert!(!all[0].recurring);
+}
+
+#[test]
 fn duration_parse() {
     assert_eq!(
         ics::parse_duration("P1W2DT3H4M5S"),
@@ -213,7 +283,8 @@ fn sync_through_a_folder() {
         let mut config = Config::default();
         let r = remote.display();
         config.sync.pull = format!("[ ! -e {r}/c.ics ] || cp {r}/c.ics \"$CAL_DB_PULL\"");
-        config.sync.push = format!("cp \"$CAL_DB\" {r}/c.ics && cat \"$CAL_SYNC_REPORT\" > {r}/last-report");
+        config.sync.push =
+            format!("cp \"$CAL_DB\" {r}/c.ics && cat \"$CAL_SYNC_REPORT\" > {r}/last-report");
         (paths, config)
     };
     let (pa, ca) = setup("a");
@@ -243,7 +314,11 @@ fn sync_through_a_folder() {
     b.delete_item(&uid);
     crate::save_store(&db_b, &b).unwrap();
     assert!(sync::sync(&pb, &cb).ok());
-    assert!(std::fs::read_to_string(remote.join("last-report")).unwrap().contains("From A"));
+    assert!(
+        std::fs::read_to_string(remote.join("last-report"))
+            .unwrap()
+            .contains("From A")
+    );
     let r = sync::sync(&pa, &ca);
     assert!(r.ok());
     assert!(sync::load_store(&db_a).unwrap().items[&uid].is_deleted());

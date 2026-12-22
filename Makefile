@@ -9,6 +9,7 @@ CARGO   ?= cargo
 VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
 MAJOR   := $(firstword $(subst ., ,$(VERSION)))
 TARGET  ?= target/release
+APPID   := io.github.theelevatedone.opencal
 
 BINDIR  = $(DESTDIR)$(PREFIX)/bin
 LIBDIR  = $(DESTDIR)$(PREFIX)/lib
@@ -35,17 +36,22 @@ install:
 	install -d $(LIBDIR)/pkgconfig
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@VERSION@|$(VERSION)|' core/opencal.pc.in > $(LIBDIR)/pkgconfig/opencal.pc
 	chmod 644 $(LIBDIR)/pkgconfig/opencal.pc
-	install -Dm644 data/org.opencal.OpenCal.desktop $(DATADIR)/applications/org.opencal.OpenCal.desktop
-	install -Dm644 data/org.opencal.OpenCal.metainfo.xml $(DATADIR)/metainfo/org.opencal.OpenCal.metainfo.xml
-	install -Dm644 data/icons/org.opencal.OpenCal.svg $(DATADIR)/icons/hicolor/scalable/apps/org.opencal.OpenCal.svg
+	install -Dm644 data/opencal.desktop $(DATADIR)/applications/opencal.desktop
+	install -Dm644 data/$(APPID).metainfo.xml $(DATADIR)/metainfo/$(APPID).metainfo.xml
+	install -Dm644 data/opencal.svg $(DATADIR)/icons/hicolor/scalable/apps/opencal.svg
+	install -Dm644 completions/opencal.bash $(DATADIR)/bash-completion/completions/opencal
+	install -Dm644 completions/_opencal $(DATADIR)/zsh/site-functions/_opencal
+	install -Dm644 completions/opencal.fish $(DATADIR)/fish/vendor_completions.d/opencal.fish
 	install -d $(DATADIR)/doc/opencal/examples/sync $(DATADIR)/doc/opencal/examples/c
 	install -m755 examples/sync/*.sh $(DATADIR)/doc/opencal/examples/sync/
 	install -m644 examples/c/* $(DATADIR)/doc/opencal/examples/c/
 
 uninstall:
 	rm -f $(BINDIR)/opencal $(LIBDIR)/libopencal.so* $(INCDIR)/opencal.h $(LIBDIR)/pkgconfig/opencal.pc
-	rm -f $(DATADIR)/applications/org.opencal.OpenCal.desktop $(DATADIR)/metainfo/org.opencal.OpenCal.metainfo.xml
-	rm -f $(DATADIR)/icons/hicolor/scalable/apps/org.opencal.OpenCal.svg
+	rm -f $(DATADIR)/applications/opencal.desktop $(DATADIR)/metainfo/$(APPID).metainfo.xml
+	rm -f $(DATADIR)/icons/hicolor/scalable/apps/opencal.svg
+	rm -f $(DATADIR)/bash-completion/completions/opencal $(DATADIR)/zsh/site-functions/_opencal
+	rm -f $(DATADIR)/fish/vendor_completions.d/opencal.fish
 	rm -rf $(DATADIR)/doc/opencal
 
 clean:

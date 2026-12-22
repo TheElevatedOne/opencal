@@ -176,6 +176,7 @@ pub fn open_settings(app: &Rc<App>, start_page: Option<&str>) {
         cfg.view.day_start_hour as f64,
         ":00",
     );
+    let week_numbers = check(&calendar, "Show week numbers", cfg.view.week_numbers);
     let show_done = check(
         &calendar,
         "Show completed tasks in the Tasks view",
@@ -212,10 +213,10 @@ pub fn open_settings(app: &Rc<App>, start_page: Option<&str>) {
 
     // --- Reminders -----------------------------------------------------------------------
     let rem = page("Reminders");
-    let rem_events = check(&rem, "Notify me before events", cfg.reminders.events);
+    let rem_events = check(&rem, "Notify me about events", cfg.reminders.events);
     let rem_minutes = spin_row(
         &rem,
-        "How long before",
+        "Default reminder before an event",
         0.0,
         1440.0,
         5.0,
@@ -225,10 +226,10 @@ pub fn open_settings(app: &Rc<App>, start_page: Option<&str>) {
     let rem_tasks = check(&rem, "Notify me when tasks are due", cfg.reminders.tasks);
     hint(
         &rem,
-        "Notifications go to your notification daemon (mako, dunst, swaync, …). All-day events \
-         and tasks without a time are announced at the hour set under Calendar. Reminders only \
-         work while opencal runs; turn on the tray under General to get them with the window \
-         closed.",
+        "Each event and task can have its own reminder (in its dialog) instead of the default. \
+         All-day events and tasks without a time count from the hour set under Calendar. \
+         Notifications go to your notification service. Reminders only work while opencal \
+         runs; turn on the tray under General to get them with the window closed.",
     );
     stack.add_titled(&scrolled(&rem), Some("reminders"), "Reminders");
 
@@ -430,7 +431,7 @@ pub fn open_settings(app: &Rc<App>, start_page: Option<&str>) {
     buttons.add_css_class("dialog-content");
     content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     content.append(&buttons);
-    window.set_child(Some(&widgets::titled(&window, &content)));
+    window.set_child(Some(&content));
     window.set_default_widget(Some(&save));
     {
         let w = window.clone();
@@ -450,6 +451,7 @@ pub fn open_settings(app: &Rc<App>, start_page: Option<&str>) {
             c.view.week_starts_monday = monday.is_active();
             c.view.day_start_hour = day_start.value() as u32;
             c.view.show_completed = show_done.is_active();
+            c.view.week_numbers = week_numbers.is_active();
             c.view.event_minutes = event_minutes.value() as u32;
             c.view.default_calendar = cal_uids
                 .get(default_cal.selected() as usize)
@@ -672,7 +674,7 @@ pub fn show_sync_result(app: &Rc<App>, what: &str, result: &sync::SyncResult) {
         None
     };
     content.append(&button_row(left, &[&close]));
-    window.set_child(Some(&widgets::titled(&window, &content)));
+    window.set_child(Some(&content));
     window.set_default_widget(Some(&close));
     {
         let w = window.clone();
@@ -765,7 +767,7 @@ pub fn open_calendar(app: &Rc<App>, uid: Option<&str>) {
         },
         &[&cancel, &save],
     ));
-    window.set_child(Some(&widgets::titled(&window, &content)));
+    window.set_child(Some(&content));
     window.set_default_widget(Some(&save));
     {
         let w = window.clone();

@@ -58,6 +58,7 @@ impl MonthView {
             l.add_css_class("weekday");
             self.header.attach(&l, i as i32, 0, 1, 1);
         }
+        let week_numbers = app.config.borrow().view.week_numbers;
         let end = start + Duration::days(42);
         let occ =
             opencal::recur::occurrences(&app.store.borrow(), start, end, &app.hidden_calendars());
@@ -66,11 +67,12 @@ impl MonthView {
         for i in 0..42 {
             let day = start + Duration::days(i);
             let cell = self.day_cell(
-                app,
                 day,
                 day.month() == first.month(),
                 day == t,
                 day == selected,
+                // The ISO week of the row (weeks starting on Sunday: of its Monday).
+                (week_numbers && i % 7 == 0).then(|| (day + Duration::days(1)).iso_week().week()),
             );
             let todays: Vec<_> = occ.iter().filter(|o| o.on_day(day)).collect();
             for o in todays.iter().take(if todays.len() > MAX_PER_DAY {
@@ -102,11 +104,11 @@ impl MonthView {
 
     fn day_cell(
         &self,
-        _app: &App,
         day: NaiveDate,
         in_month: bool,
         is_today: bool,
         selected: bool,
+        week: Option<u32>,
     ) -> gtk::Box {
         let cell = gtk::Box::new(gtk::Orientation::Vertical, 1);
         cell.add_css_class("day-cell");
@@ -132,7 +134,20 @@ impl MonthView {
                 app.show_day(day);
             }
         });
-        cell.append(&number);
+        match week {
+            Some(week) => {
+                let top = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                let w = gtk::Label::new(Some(&format!("W{week}")));
+                w.add_css_class("week-number");
+                w.set_tooltip_text(Some(&format!("Week {week}")));
+                w.set_hexpand(true);
+                w.set_halign(gtk::Align::Start);
+                top.append(&w);
+                top.append(&number);
+                cell.append(&top);
+            }
+            None => cell.append(&number),
+        }
         let click = gtk::GestureClick::new();
         let a = self.app.clone();
         let cells = self.cells.clone();

@@ -7,7 +7,7 @@ use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
-/// A colour from the GTK theme (pywal themes define these), with a fallback.
+/// A named colour of the GTK theme, with a fallback.
 pub fn theme_color(widget: &impl IsA<gtk::Widget>, name: &str, fallback: &gdk::RGBA) -> gdk::RGBA {
     #[allow(deprecated)]
     widget
@@ -184,7 +184,19 @@ impl TimePicker {
     }
 }
 
-/// A modal window for dialogs: square, opaque, no custom titlebar.
+/// Give a window the app's window class on Wayland (GTK would use the application id).
+pub fn set_window_class(window: &impl IsA<gtk::Window>) {
+    window.upcast_ref::<gtk::Window>().connect_realize(|w| {
+        if let Some(toplevel) = w
+            .surface()
+            .and_then(|s| s.downcast::<gdk4_wayland::WaylandToplevel>().ok())
+        {
+            toplevel.set_application_id(crate::WINDOW_CLASS);
+        }
+    });
+}
+
+/// A modal window for dialogs, with a header bar showing its title. Escape closes it.
 pub fn dialog_window(parent: &impl IsA<gtk::Window>, title: &str) -> gtk::Window {
     let w = gtk::Window::builder()
         .title(title)
@@ -192,9 +204,8 @@ pub fn dialog_window(parent: &impl IsA<gtk::Window>, title: &str) -> gtk::Window
         .modal(true)
         .destroy_with_parent(true)
         .build();
-    w.add_css_class("opencal");
-    w.add_css_class("dialog-window");
-    w.set_decorated(false);
+    w.set_titlebar(Some(&gtk::HeaderBar::new()));
+    set_window_class(&w);
     let esc = gtk::EventControllerKey::new();
     let ww = w.clone();
     esc.connect_key_pressed(move |_, key, _, _| {
@@ -256,12 +267,29 @@ pub fn error(parent: &impl IsA<gtk::Window>, message: &str, detail: &str) {
         .show(Some(parent));
 }
 
-/// A dialog's content with its title on top (dialogs have no title bar).
-pub fn titled(window: &gtk::Window, content: &impl IsA<gtk::Widget>) -> gtk::Box {
-    let b = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let title = label(&window.title().map(|t| t.to_string()).unwrap_or_default());
-    title.add_css_class("dialog-title");
-    b.append(&title);
-    b.append(content);
-    b
+/// A question with several answers; `on_choice` gets the index of the chosen button. The last
+/// button cancels.
+pub fn choose(
+    parent: &impl IsA<gtk::Window>,
+    message: &str,
+    detail: &str,
+    buttons: &[&str],
+    on_choice: impl FnOnce(usize) + 'static,
+) {
+    let cancel = buttons.len() as i32 - 1;
+    let dialog = gtk::AlertDialog::builder()
+        .message(message)
+        .detail(detail)
+        .buttons(buttons.to_vec())
+        .cancel_button(cancel)
+        .default_button(cancel)
+        .modal(true)
+        .build();
+    dialog.choose(Some(parent), gtk::gio::Cancellable::NONE, move |res| {
+        if let Ok(i) = res
+            && i != cancel
+        {
+            on_choice(i as usize);
+        }
+    });
 }

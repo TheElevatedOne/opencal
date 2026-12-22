@@ -136,6 +136,11 @@ pub struct Item {
     pub sequence: u32,
     #[serde(default)]
     pub deleted: Option<DateTime<Utc>>,
+    /// Reminders, in minutes before the start (events) or the due time (tasks); negative =
+    /// after. `None` = the application's default reminder, an empty list = no reminder.
+    /// Stored as `VALARM` components (an empty list as `X-OPENCAL-NO-REMINDER`).
+    #[serde(default)]
+    pub alarms: Option<Vec<i64>>,
     /// Properties and sub-components opencal does not edit (alarms, attendees, …), kept verbatim
     /// as unfolded content lines so they survive a round trip.
     #[serde(default)]
@@ -164,6 +169,7 @@ impl Item {
             modified: t,
             sequence: 0,
             deleted: None,
+            alarms: None,
             extra: Vec::new(),
         }
     }
@@ -205,6 +211,44 @@ impl Item {
             (_, When::Date(d)) => (d + Duration::days(1)).and_time(NaiveTime::MIN),
             (_, When::DateTime(dt)) => dt,
         })
+    }
+
+    /// A standalone copy of one occurrence of a repeating event: a new UID, no repeat rule,
+    /// starting at `occurrence` with the same length. Used to change a single occurrence
+    /// (together with [`Item::exclude_occurrence`] on the series).
+    pub fn occurrence_copy(&self, occurrence: NaiveDateTime) -> Item {
+        let mut copy = self.clone();
+        let t = now();
+        copy.uid = new_uid();
+        copy.rrule = None;
+        copy.exdates.clear();
+        copy.created = t;
+        copy.modified = t;
+        copy.sequence = 0;
+        if let (Some(start), Some(end)) = (self.start, self.effective_end()) {
+            let len = end - start.naive();
+            if start.is_date() {
+                copy.start = Some(When::Date(occurrence.date()));
+                copy.end = Some(When::Date((occurrence + len).date()));
+            } else {
+                copy.start = Some(When::DateTime(occurrence));
+                copy.end = Some(When::DateTime(occurrence + len));
+            }
+        }
+        copy
+    }
+
+    /// Remove one occurrence (given by its start) from a repeating event.
+    pub fn exclude_occurrence(&mut self, occurrence: NaiveDateTime) {
+        let ex = if self.is_all_day() {
+            When::Date(occurrence.date())
+        } else {
+            When::DateTime(occurrence)
+        };
+        if !self.exdates.contains(&ex) {
+            self.exdates.push(ex);
+        }
+        self.touch();
     }
 
     /// Call after editing the content: bumps LAST-MODIFIED and SEQUENCE.

@@ -2,7 +2,7 @@
 
 ![Static Badge](https://img.shields.io/badge/CLAUDE-VIBECODED?style=for-the-badge&logo=claude&label=VIBECODED&labelColor=%23333333&color=%23de7356) [![AUR Version](https://img.shields.io/aur/version/opencal-bin?style=for-the-badge&logo=archlinux)](https://aur.archlinux.org/packages/opencal-bin) [![AUR Version](https://img.shields.io/aur/version/opencal-git?style=for-the-badge&logo=archlinux)](https://aur.archlinux.org/packages/opencal-git)
 
-<p align="center"><img src="data/icons/org.opencal.OpenCal.svg" alt="opencal icon" width="128"></p>
+<p align="center"><img src="data/opencal.svg" alt="opencal icon" width="128"></p>
 
 A local calendar and task manager for Linux, written in Rust with plain GTK 4 (no libadwaita). It works like
 KOrganizer or GNOME Calendar, but there are no online accounts. Everything is kept in one iCalendar file on
@@ -39,16 +39,19 @@ KeePassXC syncs its database, and merges the two copies.
 - **Several calendars**, each with its own colour, which you can hide and show.
 - **Events**: timed, all-day and multi-day, with location and notes. Repeating daily, weekly (on chosen days),
   monthly or yearly, every N days/weeks/…, ending never, after N times or on a date. Any other iCalendar
-  `RRULE` can be typed in. Single occurrences of a series can be deleted.
+  `RRULE` can be typed in. One occurrence of a series can be changed, moved or deleted on its own.
 - **Tasks**: due date (with or without a time), priority, notes, completion. A quick-add field in the Tasks view.
 - **Drag and drop** in the Day and Week views: drag on empty space to create an event, drag an event to move it,
   drag its bottom edge to resize it (15-minute steps).
+- **Search** (<kbd>Ctrl</kbd>+<kbd>F</kbd>) in titles, locations and notes, with the coming entries first.
+- **Undo** (<kbd>Ctrl</kbd>+<kbd>Z</kbd>) for the last 30 changes, deletions included.
 - **Right-click menus**: on a day (New Event, New All-Day Event, New Task, Open Day), on an hour of the Day and Week
   views (New Event at that time) and on events and tasks (Edit, Mark as Done, Duplicate, Delete).
 - **Runs in the background** if you want: a tray icon (StatusNotifierItem, e.g. Waybar's tray) keeps opencal
   running with the window closed, it can start at login, and running `opencal` again shows the running window.
 - **Reminders**: desktop notifications before events (default 10 minutes) and when tasks are due, with a
-  **Mark Done** button.
+  **Mark Done** button. Each event and task can have its own reminder time, saved as a standard `VALARM`;
+  alarms in imported files work the same way.
 - **Automatic sync** when opencal starts, every N minutes, and/or shortly after each change.
 - **Plain file storage**: one `.ics` file that other calendar programs can import. Deletions and completions are
   recorded in it, so two copies merge without a server.
@@ -56,8 +59,8 @@ KeePassXC syncs its database, and merges the two copies.
   window lists what came in and what went out.
 - **Import and export** `.ics` files from other programs (time zones are converted to local time, alarms and
   attendees are kept).
-- **Follows the GTK theme**: colours come from the theme (pywal themes included), corners are square and
-  windows have no client-side title bar.
+- **Follows the GTK theme**: colours, corners and fonts come from your theme, in light and dark. Only the
+  calendars' own colours are fixed.
 
 ## Installation
 
@@ -75,8 +78,8 @@ Each [release](https://github.com/TheElevatedOne/opencal/releases) has
 (`bin/`, `lib/`, `include/`, `share/`). It needs GTK 4.14 or newer.
 
 ```sh
-tar xf opencal-0.1.0-linux-x86_64.tar.gz
-sudo cp -a opencal-0.1.0-linux-x86_64/{bin,lib,include,share} /usr/
+tar xf opencal-0.2.0-linux-x86_64.tar.gz
+sudo cp -a opencal-0.2.0-linux-x86_64/{bin,lib,include,share} /usr/
 ```
 
 ### From source
@@ -96,6 +99,8 @@ the running window. `opencal --background` starts it in the tray (that is what t
 | <kbd>Page Up</kbd> / <kbd>Page Down</kbd> | Previous / next day, week or month |
 | <kbd>Ctrl</kbd>+<kbd>1</kbd> … <kbd>Ctrl</kbd>+<kbd>5</kbd> | Day, Week, Month, Agenda, Tasks |
 | <kbd>F5</kbd> or <kbd>Ctrl</kbd>+<kbd>R</kbd> | Sync |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Search events and tasks (<kbd>Esc</kbd> closes it) |
+| <kbd>Ctrl</kbd>+<kbd>Z</kbd> | Undo the last change |
 | <kbd>Ctrl</kbd>+<kbd>I</kbd> / <kbd>Ctrl</kbd>+<kbd>E</kbd> | Import / export iCalendar |
 | <kbd>F9</kbd> | Show or hide the sidebar |
 | <kbd>Ctrl</kbd>+<kbd>,</kbd> | Settings |
@@ -103,7 +108,10 @@ the running window. `opencal --background` starts it in the tray (that is what t
 | Double-click | New event on that day or at that time |
 | Right-click | New event/task menu on a day or hour; Edit/Done/Duplicate/Delete on an entry |
 
-The command line works without opening a window:
+Opening or dragging one occurrence of a repeating event asks whether to change **Only This Occurrence** or
+**All Occurrences**. A changed occurrence leaves the series and becomes an event of its own.
+
+The command line works without opening a window (completions for bash, zsh and fish are installed):
 
 ```sh
 opencal --agenda 3              # the next 3 days
@@ -232,6 +240,7 @@ import. opencal adds a few `X-` properties so that it can be merged:
 | `X-OPENCAL-CALENDAR:<uid>` | The calendar an event or task belongs to |
 | `X-OPENCAL-DELETED:<time>` with `STATUS:CANCELLED` | A deleted entry (a tombstone) |
 | `X-OPENCAL-COMPLETION-MODIFIED:<time>` | When a task was last completed or reopened |
+| `X-OPENCAL-NO-REMINDER:TRUE` | The entry gets no reminder, not even the default one |
 
 Entries are sorted by UID and written one property per line, so `diff` or `git diff` of two versions shows
 exactly what changed. Times are local wall-clock times (iCalendar "floating" times). Use **Export** (or
@@ -302,20 +311,20 @@ Open **Menu → Settings…** (<kbd>Ctrl</kbd>+<kbd>,</kbd>). It has five pages:
 | Page | Settings |
 |---|---|
 | General | Keep running in the tray when the window is closed; start at login (optionally in the tray); the view opencal opens with |
-| Calendar | First day of the week; the hour the Day and Week views scroll to; showing completed tasks; length of new events; the calendar new entries go to |
-| Reminders | Notify before events (and how long before); notify when tasks are due |
+| Calendar | First day of the week; week numbers; the hour the Day and Week views scroll to; showing completed tasks; length of new events; the calendar new entries go to |
+| Reminders | Notify about events (and the default time before); notify when tasks are due |
 | Sync | Sync at start, every N minutes, after changes; pull and push commands with examples; command timeout |
 | Storage | Location of the calendar file; how long deleted entries are remembered |
 
 Settings are stored in `~/.config/opencal/config.toml`. opencal writes the file when you change a setting;
-you can also edit it by hand. "Start at login" is the file `~/.config/autostart/org.opencal.OpenCal.desktop`. With `--profile DIR` (or `OPENCAL_PROFILE=DIR`) the settings and the calendar are
+you can also edit it by hand. "Start at login" is the file `~/.config/autostart/opencal.desktop`. With `--profile DIR` (or `OPENCAL_PROFILE=DIR`) the settings and the calendar are
 kept in `DIR` instead.
 
 | Key | Default | Description |
 |---|---|---|
 | `app.background` | `false` | Keep running in the tray when the window is closed |
-| `reminders.events` | `true` | Notify before events |
-| `reminders.minutes_before` | `10` | How many minutes before |
+| `reminders.events` | `true` | Notify about events |
+| `reminders.minutes_before` | `10` | Default reminder: minutes before an event that has no reminder of its own |
 | `reminders.tasks` | `true` | Notify when tasks are due (date-only tasks at `view.day_start_hour`) |
 | `storage.path` | empty = `~/.local/share/opencal/calendar.ics` | The calendar file |
 | `storage.tombstone_days` | `0` (keep) | Forget deleted entries after this many days. A copy not synced for longer may bring them back |
@@ -335,6 +344,7 @@ kept in `DIR` instead.
 | `view.event_minutes` | `60` | Length of a new event |
 | `view.default_calendar` | empty (first visible) | UID of the calendar new entries go to |
 | `view.sidebar_width` | `260` | Width of the sidebar (drag the divider) |
+| `view.week_numbers` | `false` | Show ISO week numbers in the month view and the sidebar calendar |
 
 ## Building
 
@@ -345,7 +355,7 @@ git clone https://github.com/TheElevatedOne/opencal
 cd opencal
 make                                  # cargo build --release --workspace
 make check                            # unit tests and the self-test
-sudo make install PREFIX=/usr         # binary, library, header, pkg-config file, desktop file, icon
+sudo make install PREFIX=/usr         # binary, library, header, pkg-config file, desktop file, icon, completions
 ```
 
 `--self-test` exits with 77 when there is no display. `--screenshot FILE VIEW` renders the window with example
@@ -358,10 +368,14 @@ GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 ./target/release/opencal --screenshot m
 
 ## Limitations
 
-- Changes to a single occurrence of a repeating event (`RECURRENCE-ID`) are not supported. Imported overrides are
-  skipped and the series is kept. Deleting one occurrence works.
+- A changed occurrence of a repeating event is stored as a separate event plus an `EXDATE` on the series, not as
+  an iCalendar override (`RECURRENCE-ID`). Overrides in imported files are converted the same way. "This and
+  all following occurrences" is not offered; end the series and add a new one.
+- Tasks don't repeat.
 - Reminders come from opencal itself, so they only appear while it runs (turn on the tray to keep it running).
-  `VALARM` alarms in imported files are kept in the file but don't trigger notifications.
+  Alarms that send e-mail, repeat or fire at a fixed date are kept in the file but not shown.
+- All times are local ("floating") times. Times with a time zone in imported files are converted to local time.
+- The interface is in English and uses the 24-hour clock.
 - If your session's accessibility service (AT-SPI) is broken, GTK prints "Unable to register the application"
   for every window; opencal detects this at start and turns GTK's accessibility off for itself. Restarting the
   accessibility bus (`systemctl --user restart at-spi-dbus-bus.service`) fixes it for all apps.

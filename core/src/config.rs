@@ -26,9 +26,10 @@ pub struct AppConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RemindersConfig {
-    /// Desktop notification before events start.
+    /// Desktop notifications for events.
     pub events: bool,
-    /// Minutes before the start (0 = at the start).
+    /// The default reminder of an event, in minutes before the start (0 = at the start).
+    /// Events with their own reminder use that instead.
     pub minutes_before: u32,
     /// Desktop notification when a task is due (date-only tasks: at `view.day_start_hour`).
     pub tasks: bool,
@@ -107,6 +108,8 @@ pub struct ViewConfig {
     pub default_calendar: String,
     /// Width of the sidebar in pixels.
     pub sidebar_width: i32,
+    /// Show ISO week numbers in the month view and the sidebar calendar.
+    pub week_numbers: bool,
 }
 
 impl Default for ViewConfig {
@@ -124,6 +127,7 @@ impl Default for ViewConfig {
             event_minutes: 60,
             default_calendar: String::new(),
             sidebar_width: 260,
+            week_numbers: false,
         }
     }
 }

@@ -37,7 +37,7 @@ impl Tray {
 
 impl ksni::Tray for Tray {
     fn id(&self) -> String {
-        crate::APP_ID.to_string()
+        crate::WINDOW_CLASS.to_string()
     }
 
     fn title(&self) -> String {
@@ -49,7 +49,7 @@ impl ksni::Tray for Tray {
     }
 
     fn icon_name(&self) -> String {
-        crate::APP_ID.to_string()
+        crate::ICON.to_string()
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -114,8 +114,7 @@ pub fn spawn(on_action: impl Fn(TrayAction) + 'static) -> Result<TrayHandle, Str
 
 /// The icon as ARGB32 pixmaps, for trays that can't find it by name (not installed yet).
 fn pixmap() -> Vec<ksni::Icon> {
-    let bytes =
-        glib::Bytes::from_static(include_bytes!("../../data/icons/org.opencal.OpenCal.svg"));
+    let bytes = glib::Bytes::from_static(include_bytes!("../../data/opencal.svg"));
     let Ok(texture) = gtk::gdk::Texture::from_bytes(&bytes) else {
         return Vec::new();
     };

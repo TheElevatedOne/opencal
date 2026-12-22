@@ -119,6 +119,90 @@ fn calendar_dropdown(app: &App, selected: &str) -> (gtk::DropDown, Vec<String>) 
     (dd, uids)
 }
 
+const REMINDER_CHOICES: [(i64, &str); 10] = [
+    (0, ""),
+    (5, "5 minutes before"),
+    (10, "10 minutes before"),
+    (15, "15 minutes before"),
+    (30, "30 minutes before"),
+    (60, "1 hour before"),
+    (120, "2 hours before"),
+    (1440, "1 day before"),
+    (2880, "2 days before"),
+    (10080, "1 week before"),
+];
+
+/// "10 minutes before", "At the start", "2 days after", …
+pub fn describe_reminder(minutes: i64, at_zero: &str) -> String {
+    if minutes == 0 {
+        return at_zero.to_string();
+    }
+    let m = minutes.abs();
+    let (n, unit) = if m % 1440 == 0 {
+        (m / 1440, "day")
+    } else if m % 60 == 0 {
+        (m / 60, "hour")
+    } else {
+        (m, "minute")
+    };
+    format!(
+        "{n} {unit}{} {}",
+        if n == 1 { "" } else { "s" },
+        if minutes > 0 { "before" } else { "after" }
+    )
+}
+
+/// The reminder choice of an entry: the default from the settings, none, the usual times, and
+/// whatever else the entry already has (kept as it is). The closure gives the chosen value.
+fn reminder_dropdown(app: &App, item: &Item) -> (gtk::DropDown, Rc<dyn Fn() -> Option<Vec<i64>>>) {
+    let cfg = app.config.borrow().reminders.clone();
+    let task = item.kind == opencal::Kind::Task;
+    let at_zero = if task {
+        "When it is due"
+    } else {
+        "At the start"
+    };
+    let default = match (task, cfg.tasks, cfg.events) {
+        (true, true, _) => "Default (when it is due)".to_string(),
+        (false, _, true) => format!(
+            "Default ({})",
+            describe_reminder(cfg.minutes_before as i64, at_zero).to_lowercase()
+        ),
+        _ => "Default (off)".to_string(),
+    };
+    let mut names = vec![default, "None".to_string()];
+    let mut values: Vec<Option<Vec<i64>>> = vec![None, Some(Vec::new())];
+    for (m, name) in REMINDER_CHOICES {
+        names.push(if m == 0 {
+            at_zero.to_string()
+        } else {
+            name.to_string()
+        });
+        values.push(Some(vec![m]));
+    }
+    let selected = values
+        .iter()
+        .position(|v| *v == item.alarms)
+        .unwrap_or_else(|| {
+            let list = item.alarms.clone().unwrap_or_default();
+            names.push(
+                list.iter()
+                    .map(|m| describe_reminder(*m, at_zero))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            values.push(Some(list));
+            values.len() - 1
+        });
+    let dd = gtk::DropDown::from_strings(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    dd.set_selected(selected as u32);
+    let d = dd.clone();
+    (
+        dd,
+        Rc::new(move || values.get(d.selected() as usize).cloned().flatten()),
+    )
+}
+
 fn text_view(text: &str) -> (gtk::ScrolledWindow, gtk::TextView) {
     let tv = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
@@ -161,18 +245,27 @@ fn register(app: &Rc<App>, uid: &str, window: &gtk::Window) {
 // ---------------------------------------------------------------------------------------------
 
 /// Edit `existing`, or create from `template`. `occurrence` is the clicked occurrence of a
-/// recurring event (offers deleting just that one).
+/// recurring event (offers deleting just that one). With `replaces` (a series' UID and one of
+/// its occurrences) the new event takes the place of that occurrence.
 pub fn open_event(
     app: &Rc<App>,
     existing: Option<Item>,
     template: Option<Item>,
     occurrence: Option<NaiveDateTime>,
+    replaces: Option<(String, NaiveDateTime)>,
 ) {
     let is_new = existing.is_none();
     let Some(item) = existing.or(template) else {
         return;
     };
-    let window = dialog_window(&app.window, if is_new { "New Event" } else { "Edit Event" });
+    let window = dialog_window(
+        &app.window,
+        match (is_new, &replaces) {
+            (_, Some(_)) => "Edit Occurrence",
+            (true, None) => "New Event",
+            (false, None) => "Edit Event",
+        },
+    );
     window.set_default_size(560, -1);
     if !is_new {
         register(app, &item.uid, &window);
@@ -390,6 +483,7 @@ pub fn open_event(
         ends.connect_selected_notify(move |_| update(f.selected()));
     }
 
+    let (reminder, reminder_value) = reminder_dropdown(app, &item);
     let (notes_scroll, notes) = text_view(&item.description);
     let error = label("");
     error.add_css_class("error-text");
@@ -404,6 +498,7 @@ pub fn open_event(
         ("Starts", start_box.upcast()),
         ("Ends", end_box.upcast()),
         ("Repeat", repeat_box.upcast()),
+        ("Reminder", reminder.clone().upcast()),
         ("Notes", notes_scroll.upcast()),
     ] {
         grid_row(&grid, row, t, &w);
@@ -413,7 +508,11 @@ pub fn open_event(
     content.append(&error);
 
     let cancel = gtk::Button::with_label("Cancel");
-    let save = gtk::Button::with_label(if is_new { "Add" } else { "Save" });
+    let save = gtk::Button::with_label(if is_new && replaces.is_none() {
+        "Add"
+    } else {
+        "Save"
+    });
     save.add_css_class("suggested-action");
     let delete = gtk::Button::with_label("Delete");
     delete.add_css_class("destructive-action");
@@ -424,7 +523,7 @@ pub fn open_event(
         left.append(&dup);
     }
     content.append(&button_row(Some(left.upcast_ref()), &[&cancel, &save]));
-    window.set_child(Some(&widgets::titled(&window, &content)));
+    window.set_child(Some(&content));
     window.set_default_widget(Some(&save));
 
     {
@@ -463,6 +562,7 @@ pub fn open_event(
             }
             it.location = location.text().trim().to_string();
             it.description = buffer_text(&notes);
+            it.alarms = reminder_value();
             it.calendar = cal_uids
                 .get(calendar.selected() as usize)
                 .cloned()
@@ -550,10 +650,21 @@ pub fn open_event(
                     }
                     it.touch();
                 }
-                app.change(|s| s.add_item(it.clone()));
+                app.change(|s| {
+                    if let Some((series, occ)) = &replaces
+                        && let Some(series) = s.items.get_mut(series)
+                    {
+                        series.exclude_occurrence(*occ);
+                    }
+                    s.add_item(it.clone());
+                });
                 app.set_status(&format!(
                     "{} \"{}\"",
-                    if is_new { "Added" } else { "Saved" },
+                    if is_new && replaces.is_none() {
+                        "Added"
+                    } else {
+                        "Saved"
+                    },
                     it.summary
                 ));
                 w.close();
@@ -577,8 +688,9 @@ pub fn open_event(
                 copy.location = it.location.clone();
                 copy.description = it.description.clone();
                 copy.rrule = it.rrule.clone();
+                copy.alarms = it.alarms.clone();
                 w.close();
-                open_event(&app, None, Some(copy), None);
+                open_event(&app, None, Some(copy), None, None);
             }
             Err(e) => {
                 error.set_label(&e);
@@ -673,6 +785,14 @@ pub fn open_task(app: &Rc<App>, existing: Option<Item>, template: Option<Item>) 
         .label("Completed")
         .active(item.is_completed())
         .build();
+    let (reminder, reminder_value) = reminder_dropdown(app, &item);
+    {
+        // A reminder needs a due date.
+        let r = reminder.clone();
+        let sync = move |c: &gtk::CheckButton| r.set_sensitive(c.is_active());
+        sync(&has_due);
+        has_due.connect_toggled(sync);
+    }
     let (notes_scroll, notes) = text_view(&item.description);
     let error = label("");
     error.add_css_class("error-text");
@@ -684,6 +804,7 @@ pub fn open_task(app: &Rc<App>, existing: Option<Item>, template: Option<Item>) 
         ("Calendar", calendar.clone().upcast()),
         ("", due_box.upcast()),
         ("Priority", priority.clone().upcast()),
+        ("Reminder", reminder.clone().upcast()),
         ("", done.clone().upcast()),
         ("Notes", notes_scroll.upcast()),
     ] {
@@ -705,7 +826,7 @@ pub fn open_task(app: &Rc<App>, existing: Option<Item>, template: Option<Item>) 
         },
         &[&cancel, &save],
     ));
-    window.set_child(Some(&widgets::titled(&window, &content)));
+    window.set_child(Some(&content));
     window.set_default_widget(Some(&save));
     {
         let w = window.clone();
@@ -735,6 +856,7 @@ pub fn open_task(app: &Rc<App>, existing: Option<Item>, template: Option<Item>) 
             });
             it.priority = [0, 1, 5, 9][priority.selected().min(3) as usize];
             it.description = buffer_text(&notes);
+            it.alarms = reminder_value();
             let completion_changed = done.is_active() != original.is_completed();
             let mut content_check = it.clone();
             content_check.completed = original.completed;
@@ -808,7 +930,6 @@ pub fn confirm_delete(
                 .modal(true)
                 .build();
             let (app, uid) = (app.clone(), uid.to_string());
-            let all_day = item.is_all_day();
             dialog.choose(
                 Some(parent),
                 gtk::gio::Cancellable::NONE,
@@ -816,12 +937,7 @@ pub fn confirm_delete(
                     Ok(0) => {
                         app.change(|s| {
                             if let Some(i) = s.items.get_mut(&uid) {
-                                i.exdates.push(if all_day {
-                                    When::Date(occ.date())
-                                } else {
-                                    When::DateTime(occ)
-                                });
-                                i.touch();
+                                i.exclude_occurrence(occ);
                             }
                         });
                         app.set_status("Occurrence deleted");

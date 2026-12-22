@@ -62,9 +62,10 @@ jobs:
           cargo test --workspace --release --locked
           ./target/release/opencal --version
           ./target/release/opencal --help >/dev/null
-          desktop-file-validate data/org.opencal.OpenCal.desktop
-          appstreamcli validate --no-net data/org.opencal.OpenCal.metainfo.xml
+          desktop-file-validate data/opencal.desktop
+          appstreamcli validate --no-net data/io.github.theelevatedone.opencal.metainfo.xml
           for f in examples/sync/*.sh packaging/*.sh; do sh -n "$f"; done
+          bash -n completions/opencal.bash
 
       - name: Self-test and screenshots (Broadway)
         run: |

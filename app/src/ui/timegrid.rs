@@ -33,6 +33,18 @@ struct Hit {
     movable: bool,
 }
 
+/// A rectangle with the small corner radius used for event blocks.
+fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64) {
+    let r = 4.0_f64.min(w / 2.0).min(h / 2.0).max(0.0);
+    let q = std::f64::consts::FRAC_PI_2;
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -q, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, q);
+    cr.arc(x + r, y + h - r, r, q, 2.0 * q);
+    cr.arc(x + r, y + r, r, 2.0 * q, 3.0 * q);
+    cr.close_path();
+}
+
 impl Hit {
     fn contains(&self, x: f64, y: f64) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
@@ -337,7 +349,7 @@ impl TimeGrid {
                     Mode::Move { hit, anchor } => {
                         let by = d.cur - anchor;
                         if by != Duration::zero() {
-                            app.shift_event(&hit.uid, by, by);
+                            app.drag_event(&hit.uid, hit.start, by, by);
                         }
                     }
                     Mode::Resize { hit } => {
@@ -345,7 +357,7 @@ impl TimeGrid {
                             .max(hit.start + Duration::minutes(SNAP_MIN));
                         let by = new_end - hit.end;
                         if by != Duration::zero() {
-                            app.shift_event(&hit.uid, Duration::zero(), by);
+                            app.drag_event(&hit.uid, hit.start, Duration::zero(), by);
                         }
                     }
                 }
@@ -370,7 +382,7 @@ impl TimeGrid {
                     .unwrap_or(t);
                 app.new_event_at(Some((
                     When::DateTime(t),
-                    When::DateTime(t + Duration::hours(1)),
+                    When::DateTime(t + app.event_length()),
                 )));
             }
         });
@@ -580,11 +592,11 @@ fn draw_header(st: &State, area: &gtk::DrawingArea, cr: &cairo::Context, w: f64,
         } else {
             set_color(cr, &c, 1.0);
         }
-        cr.rectangle(x, y, bw, LANE_H - 2.0);
+        rounded(cr, x, y, bw, LANE_H - 2.0);
         let _ = cr.fill();
         if o.kind == Kind::Task {
             set_color(cr, &c, 1.0);
-            cr.rectangle(x, y, 3.0, LANE_H - 2.0);
+            rounded(cr, x, y, 3.0, LANE_H - 2.0);
             let _ = cr.fill();
             set_color(cr, &fg, if o.completed { 0.5 } else { 1.0 });
         } else {
@@ -725,7 +737,7 @@ fn draw_body(st: &State, area: &gtk::DrawingArea, cr: &cairo::Context, w: f64, h
             let color = st.color(&o.calendar);
             let ghosted = dragged_uid.as_deref() == Some(o.uid.as_str());
             set_color(cr, &color, if ghosted { 0.35 } else { 1.0 });
-            cr.rectangle(x, y + 1.0, cw - 1.0, eh - 2.0);
+            rounded(cr, x, y + 1.0, cw - 1.0, eh - 2.0);
             let _ = cr.fill();
             set_color(cr, &contrast(&color), 1.0);
             let _ = cr.save();
@@ -776,9 +788,8 @@ fn draw_body(st: &State, area: &gtk::DrawingArea, cr: &cairo::Context, w: f64, h
                 uid: o.uid.clone(),
                 start: o.start,
                 end: o.end,
-                // Recurring series are edited in the dialog: dragging one occurrence would move
-                // the whole series.
-                movable: !o.recurring && o.kind == Kind::Event,
+                // Dragging a repeating event asks whether to move this occurrence or all.
+                movable: o.kind == Kind::Event,
             });
         }
     }
@@ -812,7 +823,7 @@ fn draw_body(st: &State, area: &gtk::DrawingArea, cr: &cairo::Context, w: f64, h
                 let mins = (b - a).num_minutes().min(24 * 60) as f64;
                 let x = GUTTER + i as f64 * col + 2.0;
                 set_color(cr, &sel, 0.45);
-                cr.rectangle(x, y0, col - 4.0, mins / 60.0 * HOUR_H);
+                rounded(cr, x, y0, col - 4.0, mins / 60.0 * HOUR_H);
                 let _ = cr.fill_preserve();
                 set_color(cr, &sel, 1.0);
                 cr.set_line_width(2.0);

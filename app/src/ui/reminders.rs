@@ -10,6 +10,48 @@ use opencal::Kind;
 
 use super::App;
 
+/// When to notify about one occurrence: the entry's own reminders, or the default from the
+/// settings. All-day entries count from `day_start` on their day.
+fn fire_times(
+    o: &opencal::Occurrence,
+    alarms: Option<&Vec<i64>>,
+    default_lead: i64,
+    day_start: NaiveTime,
+) -> Vec<NaiveDateTime> {
+    let base = if o.all_day {
+        o.start.date().and_time(day_start)
+    } else {
+        o.start
+    };
+    match alarms {
+        Some(list) => list.iter().map(|m| base - Duration::minutes(*m)).collect(),
+        None if o.kind == Kind::Event && !o.all_day => vec![base - Duration::minutes(default_lead)],
+        None => vec![base],
+    }
+}
+
+/// "Today, all day", "14:00 – 15:00", "Fri 4 Dec, 14:00", "Due at 17:00", …
+fn describe(o: &opencal::Occurrence, now: NaiveDateTime) -> String {
+    let today = o.start.date() == now.date();
+    let day = if today {
+        "Today".to_string()
+    } else if o.start.date() == now.date() + Duration::days(1) {
+        "Tomorrow".to_string()
+    } else {
+        o.start.format("%a %-d %b").to_string()
+    };
+    match (o.kind, o.all_day) {
+        (Kind::Event, true) => format!("{day}, all day"),
+        (Kind::Event, false) if today => {
+            format!("{} – {}", o.start.format("%H:%M"), o.end.format("%H:%M"))
+        }
+        (Kind::Event, false) => format!("{day}, {}", o.start.format("%H:%M")),
+        (Kind::Task, true) => format!("Due {}", day.to_lowercase()),
+        (Kind::Task, false) if today => format!("Due at {}", o.start.format("%H:%M")),
+        (Kind::Task, false) => format!("Due {day}, {}", o.start.format("%H:%M")),
+    }
+}
+
 /// Check for reminders due since the previous check. Called every 30 seconds.
 pub fn tick(app: &App, last: &mut Option<NaiveDateTime>, sent: &mut HashSet<String>) {
     let now = Local::now().naive_local();
@@ -23,62 +65,64 @@ pub fn tick(app: &App, last: &mut Option<NaiveDateTime>, sent: &mut HashSet<Stri
     if !cfg.reminders.events && !cfg.reminders.tasks {
         return;
     }
-    let lead = Duration::minutes(cfg.reminders.minutes_before as i64);
+    let default_lead = cfg.reminders.minutes_before as i64;
     let day_start = NaiveTime::from_hms_opt(cfg.view.day_start_hour.min(23), 0, 0).unwrap();
+    let store = app.store.borrow();
+    // Look ahead as far as the longest reminder reaches (at most a year).
+    let longest = store
+        .live_items()
+        .filter_map(|i| i.alarms.as_ref()?.iter().max().copied())
+        .max()
+        .unwrap_or(0)
+        .max(default_lead)
+        .clamp(0, 366 * 1440);
     let from = (prev - Duration::days(1)).date();
-    let to = (now + lead + Duration::days(2)).date();
-    let occ = opencal::recur::occurrences(&app.store.borrow(), from, to, &app.hidden_calendars());
+    let to = (now + Duration::minutes(longest) + Duration::days(2)).date();
+    let occ = opencal::recur::occurrences(&store, from, to, &app.hidden_calendars());
     let Some(application) = app.window.application() else {
         return;
     };
     for o in occ {
-        let (fire, body) = match o.kind {
+        match o.kind {
             Kind::Event if !cfg.reminders.events => continue,
             Kind::Task if !cfg.reminders.tasks || o.completed => continue,
-            Kind::Event if o.all_day => (
-                o.start.date().and_time(day_start),
-                "Today, all day".to_string(),
-            ),
-            Kind::Event => {
-                let when = if o.start.date() == now.date() {
-                    format!("{} – {}", o.start.format("%H:%M"), o.end.format("%H:%M"))
-                } else {
-                    o.start.format("%a %-d %b, %H:%M").to_string()
-                };
-                (o.start - lead, when)
-            }
-            Kind::Task if o.all_day => {
-                (o.start.date().and_time(day_start), "Due today".to_string())
-            }
-            Kind::Task => (o.start, format!("Due at {}", o.start.format("%H:%M"))),
-        };
-        if fire <= prev || fire > now {
+            _ => {}
+        }
+        let Some(item) = store.items.get(&o.uid) else {
             continue;
-        }
-        let key = format!("{}@{}", o.uid, o.start.format("%Y%m%dT%H%M"));
-        if !sent.insert(key.clone()) {
-            continue;
-        }
-        let location = app
-            .store
-            .borrow()
-            .items
-            .get(&o.uid)
-            .map(|i| i.location.clone())
-            .unwrap_or_default();
-        let body = if location.is_empty() {
-            body
-        } else {
-            format!("{body} · {location}")
         };
-        let n = gio::Notification::new(&o.summary);
-        n.set_body(Some(&body));
-        n.set_icon(&gio::ThemedIcon::new(crate::APP_ID));
-        n.set_default_action_and_target_value("app.open-item", Some(&o.uid.to_variant()));
-        if o.kind == Kind::Task {
-            n.add_button_with_target_value("Mark Done", "app.task-done", Some(&o.uid.to_variant()));
+        for fire in fire_times(&o, item.alarms.as_ref(), default_lead, day_start) {
+            if fire <= prev || fire > now {
+                continue;
+            }
+            let key = format!(
+                "{}@{}@{}",
+                o.uid,
+                o.start.format("%Y%m%dT%H%M"),
+                fire.format("%Y%m%dT%H%M")
+            );
+            if !sent.insert(key.clone()) {
+                continue;
+            }
+            let body = describe(&o, now);
+            let body = if item.location.is_empty() {
+                body
+            } else {
+                format!("{body} · {}", item.location)
+            };
+            let n = gio::Notification::new(&o.summary);
+            n.set_body(Some(&body));
+            n.set_icon(&gio::ThemedIcon::new(crate::ICON));
+            n.set_default_action_and_target_value("app.open-item", Some(&o.uid.to_variant()));
+            if o.kind == Kind::Task {
+                n.add_button_with_target_value(
+                    "Mark Done",
+                    "app.task-done",
+                    Some(&o.uid.to_variant()),
+                );
+            }
+            application.send_notification(Some(&key), &n);
         }
-        application.send_notification(Some(&key), &n);
     }
     // Forget keys of reminders long past.
     if sent.len() > 500 {

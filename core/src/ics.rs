@@ -7,6 +7,11 @@
 //! * `X-OPENCAL-CALENDAR:<uid>` on events and tasks names their calendar.
 //! * `X-OPENCAL-DELETED:<utc>` marks a deleted entry (a tombstone, also `STATUS:CANCELLED`).
 //! * `X-OPENCAL-COMPLETION-MODIFIED:<utc>` is when a task was last completed or reopened.
+//! * `X-OPENCAL-NO-REMINDER:TRUE` marks an entry that must not get the default reminder.
+//!
+//! Reminders are plain `VALARM` components. A changed occurrence of a repeating event in another
+//! program's file (`RECURRENCE-ID`) is read as an event of its own, and that occurrence is
+//! removed from the series with an `EXDATE`.
 //!
 //! Entries are written sorted by UID with one property per line, so a text diff of two versions
 //! (e.g. in git) shows exactly what changed.
@@ -256,6 +261,7 @@ pub fn parse(text: &str) -> Result<Store> {
         bail!("not an iCalendar file (no BEGIN:VCALENDAR)");
     }
     let mut store = Store::default();
+    let mut overrides = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let line = &lines[i];
@@ -269,8 +275,10 @@ pub fn parse(text: &str) -> Result<Store> {
                     } else {
                         Kind::Task
                     };
-                    if let Some(item) = parse_item(kind, &lines[i + 1..end]) {
-                        insert_newer(&mut store, item);
+                    match parse_item(kind, &lines[i + 1..end]) {
+                        Some((item, None)) => store.add_item(item),
+                        Some((item, Some(occurrence))) => overrides.push((item, occurrence)),
+                        None => {}
                     }
                     i = end + 1;
                     continue;
@@ -291,7 +299,37 @@ pub fn parse(text: &str) -> Result<Store> {
         }
         i += 1;
     }
+    for (item, occurrence) in overrides {
+        apply_override(&mut store, item, occurrence);
+    }
     Ok(store)
+}
+
+/// A changed (or cancelled) occurrence of a repeating event: take the occurrence out of the
+/// series and keep the changed one as an event of its own. Its UID is derived from the series'
+/// UID and the occurrence, so importing the file again updates it instead of adding a copy.
+fn apply_override(store: &mut Store, mut item: Item, occurrence: When) {
+    let cancelled = item.extra.iter().any(|l| l == "STATUS:CANCELLED");
+    if let Some(series) = store.items.get_mut(&item.uid) {
+        let ex = match (series.start, occurrence) {
+            (Some(When::Date(_)), o) => When::Date(o.date()),
+            (_, o) => When::DateTime(o.naive()),
+        };
+        if !series.exdates.contains(&ex) {
+            series.exdates.push(ex);
+        }
+    }
+    if cancelled {
+        return;
+    }
+    let stamp = match occurrence {
+        When::Date(d) => d.format("%Y%m%d").to_string(),
+        When::DateTime(dt) => dt.format("%Y%m%dT%H%M%S").to_string(),
+    };
+    item.uid = format!("{}-{stamp}", item.uid);
+    item.rrule = None;
+    item.exdates.clear();
+    store.add_item(item);
 }
 
 /// Index of the END line matching the BEGIN at `start` (or the last line).
@@ -308,11 +346,6 @@ fn find_end(lines: &[Line], start: usize) -> usize {
         }
     }
     lines.len() - 1
-}
-
-/// Recurrence overrides share the UID of their series; keep the series (no RECURRENCE-ID).
-fn insert_newer(store: &mut Store, item: Item) {
-    store.items.insert(item.uid.clone(), item);
 }
 
 fn parse_calendar(lines: &[Line]) -> Option<Calendar> {
@@ -336,7 +369,63 @@ fn parse_calendar(lines: &[Line]) -> Option<Calendar> {
     (!cal.uid.is_empty()).then_some(cal)
 }
 
-fn parse_item(kind: Kind, lines: &[Line]) -> Option<Item> {
+/// A `VALARM` opencal can show itself: a notification a fixed time before the start (or, for
+/// tasks, the due time). Gives the minutes before. Other alarms (e-mail, at a fixed date,
+/// repeating) are kept in the file as they are.
+fn parse_alarm(kind: Kind, lines: &[Line]) -> Option<i64> {
+    let mut minutes = None;
+    for l in lines {
+        match l.name.as_str() {
+            "ACTION" if !["DISPLAY", "AUDIO"].contains(&l.value.to_ascii_uppercase().as_str()) => {
+                return None;
+            }
+            "TRIGGER" => {
+                if l.param("VALUE")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("DATE-TIME"))
+                    || (kind == Kind::Event
+                        && l.param("RELATED")
+                            .is_some_and(|r| r.eq_ignore_ascii_case("END")))
+                {
+                    return None;
+                }
+                minutes = Some(-parse_duration(&l.value)?.num_minutes());
+            }
+            "REPEAT" | "ATTACH" | "ATTENDEE" | "BEGIN" => return None,
+            _ => {}
+        }
+    }
+    minutes
+}
+
+fn alarm_lines(item: &Item, minutes: i64) -> [String; 5] {
+    let (sign, m) = if minutes > 0 {
+        ("-", minutes)
+    } else {
+        ("", -minutes)
+    };
+    let duration = if m != 0 && m % 1440 == 0 {
+        format!("{sign}P{}D", m / 1440)
+    } else if m != 0 && m % 60 == 0 {
+        format!("{sign}PT{}H", m / 60)
+    } else {
+        format!("{sign}PT{m}M")
+    };
+    let related = if item.kind == Kind::Task {
+        ";RELATED=END"
+    } else {
+        ""
+    };
+    [
+        "BEGIN:VALARM".into(),
+        "ACTION:DISPLAY".into(),
+        format!("DESCRIPTION:{}", escape(&item.summary)),
+        format!("TRIGGER{related}:{duration}"),
+        "END:VALARM".into(),
+    ]
+}
+
+/// The item, and for a changed occurrence of a repeating event the occurrence it replaces.
+fn parse_item(kind: Kind, lines: &[Line]) -> Option<(Item, Option<When>)> {
     let mut item = Item::new_task("", "", None);
     item.kind = kind;
     item.uid = String::new();
@@ -347,15 +436,25 @@ fn parse_item(kind: Kind, lines: &[Line]) -> Option<Item> {
     let mut modified = None;
     let mut duration = None;
     let mut status = None;
-    let mut recurrence_id = false;
+    let mut recurrence_id = None;
+    let mut alarms = Vec::new();
+    let mut no_reminder = false;
     let mut i = 0;
     while i < lines.len() {
         let l = &lines[i];
         if l.name == "BEGIN" {
-            // Nested component (VALARM, …): keep it verbatim.
+            // Nested component: a reminder opencal understands, or kept verbatim.
             let end = find_end(lines, i);
-            item.extra
-                .extend(lines[i..=end].iter().map(|l| l.raw.clone()));
+            let alarm = (l.value.eq_ignore_ascii_case("VALARM") && end > i)
+                .then(|| parse_alarm(kind, &lines[i + 1..end]))
+                .flatten();
+            match alarm {
+                Some(m) if !alarms.contains(&m) => alarms.push(m),
+                Some(_) => {}
+                None => item
+                    .extra
+                    .extend(lines[i..=end].iter().map(|l| l.raw.clone())),
+            }
             i = end + 1;
             continue;
         }
@@ -381,7 +480,8 @@ fn parse_item(kind: Kind, lines: &[Line]) -> Option<Item> {
             "X-OPENCAL-CALENDAR" => item.calendar = l.value.clone(),
             "X-OPENCAL-DELETED" => item.deleted = parse_utc(&l.value),
             "X-OPENCAL-COMPLETION-MODIFIED" => item.completion_modified = parse_utc(&l.value),
-            "RECURRENCE-ID" => recurrence_id = true,
+            "X-OPENCAL-NO-REMINDER" => no_reminder = true,
+            "RECURRENCE-ID" => recurrence_id = parse_when(&l.value, l),
             "PERCENT-COMPLETE" => {}
             "STATUS" if kind == Kind::Task => status = Some(l.value.to_ascii_uppercase()),
             "STATUS" if l.value.eq_ignore_ascii_case("CANCELLED") => {
@@ -391,9 +491,10 @@ fn parse_item(kind: Kind, lines: &[Line]) -> Option<Item> {
         }
         i += 1;
     }
-    if recurrence_id {
-        // Modified single occurrences of a series are not supported; the series itself is kept.
-        return None;
+    if !alarms.is_empty() {
+        item.alarms = Some(alarms);
+    } else if no_reminder {
+        item.alarms = Some(Vec::new());
     }
     if item.uid.is_empty() {
         item.uid = crate::model::new_uid();
@@ -421,7 +522,7 @@ fn parse_item(kind: Kind, lines: &[Line]) -> Option<Item> {
     if kind == Kind::Event && item.start.is_none() {
         return None;
     }
-    Some(item)
+    Some((item, recurrence_id))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -531,6 +632,15 @@ fn item_lines(item: &Item) -> Vec<String> {
         if let Some(c) = &item.completion_modified {
             l.push(format!("X-OPENCAL-COMPLETION-MODIFIED:{}", format_utc(c)));
         }
+    }
+    match &item.alarms {
+        Some(alarms) if alarms.is_empty() => l.push("X-OPENCAL-NO-REMINDER:TRUE".into()),
+        Some(alarms) => {
+            for m in alarms {
+                l.extend(alarm_lines(item, *m));
+            }
+        }
+        None => {}
     }
     l.extend(item.extra.iter().cloned());
     l.push(format!("END:{comp}"));

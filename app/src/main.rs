@@ -15,7 +15,12 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use opencal::{Config, Item, Paths, When, ics, sync};
 
-pub const APP_ID: &str = "org.opencal.OpenCal";
+/// D-Bus name of the single instance.
+pub const APP_ID: &str = "io.github.theelevatedone.opencal";
+/// Window class (Wayland app_id / X11 WM_CLASS) = the app name.
+pub const WINDOW_CLASS: &str = "opencal";
+/// Icon name (`opencal.svg` in the icon theme).
+pub const ICON: &str = "opencal";
 
 const HELP: &str = "\
 opencal - local calendar and task manager
@@ -50,6 +55,7 @@ Files:
 ";
 
 fn main() -> glib::ExitCode {
+    glib::set_prgname(Some(WINDOW_CLASS));
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut profile = None;
     if let Some(i) = args.iter().position(|a| a == "--profile") {
@@ -90,7 +96,11 @@ fn main() -> glib::ExitCode {
             Some(f) => cli_export(&paths, f),
             None => Err(anyhow::anyhow!("--export needs a file")),
         },
-        Some("--agenda") => cli_agenda(&paths, arg(1).and_then(|d| d.parse().ok()).unwrap_or(7)),
+        Some("--agenda") => match arg(1).map(str::parse::<i64>) {
+            None => cli_agenda(&paths, 7),
+            Some(Ok(days)) if days > 0 => cli_agenda(&paths, days),
+            Some(_) => Err(anyhow::anyhow!("--agenda needs a number of days")),
+        },
         Some("--add-task") => match arg(1) {
             Some(t) => cli_add_task(&paths, t),
             None => Err(anyhow::anyhow!("--add-task needs a text")),
@@ -225,9 +235,8 @@ fn load_css() {
     gtk::style_context_add_provider_for_display(
         &display,
         &provider,
-        // Above the user's gtk.css (pywal), which would otherwise restyle the coloured buttons;
-        // style.css only uses the theme's named colours, so the theme still applies.
-        gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
+        // Below the theme the user set up (gtk.css): opencal only lays out its own widgets.
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
 }
 
@@ -383,6 +392,7 @@ fn self_test() -> glib::ExitCode {
                 "win.sync-settings",
                 "win.new-calendar",
                 "win.shortcuts",
+                "win.about",
             ] {
                 let before = gtk::Window::list_toplevels().len();
                 let _ = gtk::prelude::WidgetExt::activate_action(&window, action, None);
@@ -429,6 +439,9 @@ fn self_test() -> glib::ExitCode {
                     passed = false;
                 }
             }
+            if let Some(app) = weak.upgrade() {
+                passed &= self_test_editing(&app);
+            }
             let sidebar_before = weak.upgrade().map(|a| a.config.borrow().view.sidebar);
             let _ = gtk::prelude::WidgetExt::activate_action(&window, "win.toggle-sidebar", None);
             if weak.upgrade().map(|a| a.config.borrow().view.sidebar) == sidebar_before {
@@ -453,6 +466,42 @@ fn self_test() -> glib::ExitCode {
         eprintln!("self-test failed: GUI checks");
         glib::ExitCode::FAILURE
     }
+}
+
+/// Search, changing one occurrence of a repeating event, and undo.
+fn self_test_editing(app: &Rc<ui::App>) -> bool {
+    let mut passed = true;
+    let mut fail = |what: &str| {
+        eprintln!("self-test failed: {what}");
+        passed = false;
+    };
+    let _ = gtk::prelude::WidgetExt::activate_action(&app.window, "win.search", None);
+    if app.search("stand").len() != 1 || !app.search("no such entry").is_empty() {
+        fail("search");
+    }
+    app.search("");
+    let (uid, first) = {
+        let store = app.store.borrow();
+        let series = store
+            .live_items()
+            .find(|i| i.summary == "Stand-up")
+            .expect("demo data");
+        (series.uid.clone(), series.start.unwrap().naive())
+    };
+    let count = || app.store.borrow().live_items().count();
+    let before = count();
+    app.move_occurrence(&uid, first, CDuration::hours(2), CDuration::hours(2));
+    let moved = app.store.borrow().live_items().any(|i| {
+        i.rrule.is_none() && i.start.map(|s| s.naive()) == Some(first + CDuration::hours(2))
+    });
+    if count() != before + 1 || !moved || app.store.borrow().items[&uid].exdates.len() != 1 {
+        fail("moving one occurrence");
+    }
+    let _ = gtk::prelude::WidgetExt::activate_action(&app.window, "win.undo", None);
+    if count() != before || !app.store.borrow().items[&uid].exdates.is_empty() {
+        fail("undo");
+    }
+    passed
 }
 
 fn save_window_png(window: &gtk::ApplicationWindow, file: &Path) -> Result<(), String> {

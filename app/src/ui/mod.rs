@@ -5,13 +5,14 @@ pub mod agenda;
 pub mod editor;
 pub mod month;
 pub mod reminders;
+pub mod search;
 pub mod settings;
 pub mod tasks;
 pub mod timegrid;
 pub mod widgets;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
@@ -90,6 +91,11 @@ pub struct App {
     cal_list: gtk::ListBox,
     sidebar: gtk::Box,
     content: gtk::Box,
+    search_bar: gtk::SearchBar,
+    search_view: RefCell<Option<search::SearchView>>,
+    search_text: RefCell<String>,
+    /// The calendar as it was before each of the last changes.
+    undo: RefCell<Vec<Store>>,
     status: gtk::Label,
     spinner: gtk::Spinner,
     colors_css: gtk::CssProvider,
@@ -129,13 +135,15 @@ impl App {
             .default_width(config.view.width.max(400))
             .default_height(config.view.height.max(300))
             .build();
-        window.add_css_class("opencal");
-        // No client-side title bar: the window manager (Hyprland) handles the window.
-        window.set_decorated(false);
+        window.set_icon_name(Some(crate::ICON));
+        gtk::Window::set_default_icon_name(crate::ICON);
+        widgets::set_window_class(&window);
 
         let colors_css = gtk::CssProvider::new();
         if let Some(display) = gdk::Display::default() {
             #[allow(deprecated)]
+            // The calendars' colours are the user's data, not styling: they stay as chosen
+            // whatever the theme does to buttons.
             gtk::style_context_add_provider_for_display(
                 &display,
                 &colors_css,
@@ -164,6 +172,10 @@ impl App {
             cal_list: gtk::ListBox::new(),
             sidebar: gtk::Box::new(gtk::Orientation::Vertical, 8),
             content: gtk::Box::new(gtk::Orientation::Vertical, 0),
+            search_bar: gtk::SearchBar::new(),
+            search_view: RefCell::new(None),
+            search_text: RefCell::new(String::new()),
+            undo: RefCell::new(Vec::new()),
             status: gtk::Label::new(None),
             spinner: gtk::Spinner::new(),
             colors_css,
@@ -269,9 +281,8 @@ impl App {
     fn build_ui(self: &Rc<Self>) {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
 
-        // Toolbar
-        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        bar.add_css_class("toolbar");
+        // Header bar
+        let bar = gtk::HeaderBar::new();
         let sidebar_toggle = gtk::ToggleButton::builder()
             .icon_name("sidebar-show-symbolic")
             .tooltip_text("Show sidebar (F9)")
@@ -309,10 +320,7 @@ impl App {
                 .tooltip_text("Next (Page Down)")
                 .build(),
         );
-        self.title.add_css_class("view-title");
-        self.title.set_hexpand(true);
-        self.title.set_width_chars(14);
-        self.title.set_xalign(0.0);
+        self.title.add_css_class("title");
         self.title.set_ellipsize(gtk::pango::EllipsizeMode::End);
 
         let views = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -339,6 +347,16 @@ impl App {
                     app.set_view(v);
                 }
             });
+            // The shown view's button is already active: clicking it leaves the search.
+            let app = self.weak();
+            b.connect_clicked(move |b| {
+                if b.is_active()
+                    && let Some(app) = app.upgrade()
+                    && app.searching()
+                {
+                    app.end_search();
+                }
+            });
             views.append(&b);
             buttons.push((v, b));
         }
@@ -349,7 +367,19 @@ impl App {
             .tooltip_text("Sync (F5)")
             .action_name("win.sync")
             .build();
+        let search_button = gtk::ToggleButton::builder()
+            .icon_name("system-search-symbolic")
+            .tooltip_text("Search (Ctrl+F)")
+            .build();
+        self.search_bar
+            .bind_property("search-mode-enabled", &search_button, "active")
+            .bidirectional()
+            .sync_create()
+            .build();
         let menu = gio::Menu::new();
+        let edit_section = gio::Menu::new();
+        edit_section.append(Some("Undo"), Some("win.undo"));
+        menu.append_section(None, &edit_section);
         let file_section = gio::Menu::new();
         file_section.append(Some("Import iCalendar…"), Some("win.import"));
         file_section.append(Some("Export iCalendar…"), Some("win.export"));
@@ -376,15 +406,43 @@ impl App {
             .build();
         menu_button.set_primary(true);
 
-        bar.append(&sidebar_toggle);
-        bar.append(&new_button);
-        bar.append(&nav);
-        bar.append(&self.title);
-        bar.append(&self.spinner);
-        bar.append(&views);
-        bar.append(&sync_button);
-        bar.append(&menu_button);
-        root.append(&bar);
+        bar.pack_start(&sidebar_toggle);
+        bar.pack_start(&new_button);
+        bar.pack_start(&nav);
+        bar.set_title_widget(Some(&self.title));
+        bar.pack_end(&menu_button);
+        bar.pack_end(&sync_button);
+        bar.pack_end(&search_button);
+        bar.pack_end(&views);
+        bar.pack_end(&self.spinner);
+        self.window.set_titlebar(Some(&bar));
+
+        // Search bar (Ctrl+F)
+        let search_entry = gtk::SearchEntry::builder()
+            .placeholder_text("Search events and tasks")
+            .width_chars(40)
+            .build();
+        self.search_bar.set_child(Some(&search_entry));
+        self.search_bar.connect_entry(&search_entry);
+        self.search_bar.set_show_close_button(true);
+        {
+            let app = self.weak();
+            search_entry.connect_search_changed(move |e| {
+                if let Some(app) = app.upgrade() {
+                    app.search(&e.text());
+                }
+            });
+            let app = self.weak();
+            self.search_bar
+                .connect_search_mode_enabled_notify(move |bar| {
+                    if !bar.is_search_mode()
+                        && let Some(app) = app.upgrade()
+                    {
+                        app.search("");
+                    }
+                });
+        }
+        self.content.append(&self.search_bar);
 
         // Sidebar
         self.sidebar.add_css_class("sidebar");
@@ -466,6 +524,9 @@ impl App {
         *self.day.borrow_mut() = Some(day);
         *self.agenda.borrow_mut() = Some(agenda);
         *self.tasks.borrow_mut() = Some(tasks);
+        let found = search::SearchView::new(self);
+        self.stack.add_named(&found.widget, Some("search"));
+        *self.search_view.borrow_mut() = Some(found);
 
         // Drag the divider to resize the sidebar.
         let body = gtk::Paned::builder()
@@ -534,6 +595,14 @@ impl App {
             Box::new(|app| settings::open_calendar(app, None)),
         );
         add("about", Box::new(|app| app.about()));
+        add("undo", Box::new(|app| app.undo()));
+        add(
+            "search",
+            Box::new(|app| {
+                let on = !app.search_bar.is_search_mode();
+                app.search_bar.set_search_mode(on);
+            }),
+        );
         add("shortcuts", Box::new(|app| app.shortcuts()));
         // Stateful, so the toolbar toggle button and F9 stay in step.
         let sidebar = gio::SimpleAction::new_stateful(
@@ -602,10 +671,15 @@ impl App {
         // accelerators (capture phase): typing "t" in the task entry must type a "t".
         let keys = gtk::ShortcutController::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Bubble);
-        for key in ["t", "Home"] {
+        for (key, action) in [
+            ("t", "win.today"),
+            ("Home", "win.today"),
+            // Not an accelerator, so text fields keep their own undo.
+            ("<Control>z", "win.undo"),
+        ] {
             keys.add_shortcut(gtk::Shortcut::new(
                 gtk::ShortcutTrigger::parse_string(key),
-                Some(gtk::NamedAction::new("win.today")),
+                Some(gtk::NamedAction::new(action)),
             ));
         }
         win.add_controller(keys);
@@ -622,6 +696,7 @@ impl App {
             ("win.import", &["<Control>i"]),
             ("win.export", &["<Control>e"]),
             ("win.toggle-sidebar", &["F9"]),
+            ("win.search", &["<Control>f"]),
             ("win.shortcuts", &["<Control>question"]),
             ("win.settings", &["<Control>comma"]),
             ("app.quit", &["<Control>q"]),
@@ -636,6 +711,10 @@ impl App {
 
     pub fn set_view(&self, v: View) {
         self.view.set(v);
+        if self.searching() {
+            self.search_text.borrow_mut().clear();
+            self.search_bar.set_search_mode(false);
+        }
         self.stack.set_visible_child_name(v.name());
         for (bv, b) in self.view_buttons.borrow().iter() {
             if *bv == v && !b.is_active() {
@@ -729,7 +808,16 @@ impl App {
         if widgets::from_glib_date(&self.mini.date()) != d {
             self.mini.select_day(&widgets::glib_date(d));
         }
+        self.mini
+            .set_show_week_numbers(self.config.borrow().view.week_numbers);
         self.mark_mini();
+        if self.searching() {
+            let text = self.search_text.borrow().clone();
+            if let Some(v) = self.search_view.borrow().as_ref() {
+                v.refresh(self, &text);
+            }
+            return;
+        }
         match self.view.get() {
             View::Month => self.month.borrow().as_ref().unwrap().refresh(self),
             View::Week => self.week.borrow().as_ref().unwrap().refresh(self),
@@ -737,6 +825,36 @@ impl App {
             View::Agenda => self.agenda.borrow().as_ref().unwrap().refresh(self),
             View::Tasks => self.tasks.borrow().as_ref().unwrap().refresh(self),
         }
+    }
+
+    pub fn searching(&self) -> bool {
+        !self.search_text.borrow().is_empty()
+    }
+
+    /// Show the entries matching `text` instead of the calendar (empty: back to the calendar).
+    /// Returns the UIDs found.
+    pub fn search(&self, text: &str) -> Vec<String> {
+        let text = text.trim();
+        let was = self.searching();
+        *self.search_text.borrow_mut() = text.to_string();
+        if text.is_empty() {
+            if was {
+                self.stack.set_visible_child_name(self.view.get().name());
+                self.refresh();
+            }
+            return Vec::new();
+        }
+        self.stack.set_visible_child_name("search");
+        self.search_view
+            .borrow()
+            .as_ref()
+            .map(|v| v.refresh(self, text))
+            .unwrap_or_default()
+    }
+
+    fn end_search(&self) {
+        self.search_bar.set_search_mode(false);
+        self.search("");
     }
 
     /// Show the selected date in the sidebar calendar (without a full refresh).
@@ -802,7 +920,7 @@ impl App {
             let fg = widgets::to_hex(&contrast(&bg));
             let c = widgets::to_hex(&bg);
             css.push_str(&format!(
-                ".{class}.swatch, .{class}.event-pill {{ background-color: {c}; color: {fg}; }}\n\
+                ".{class}.swatch, .{class}.event-pill {{ background-color: {c}; background-image: none; color: {fg}; }}\n\
                  .{class}.event-dot .dot {{ color: {c}; }}\n\
                  .{class}.colored-check check:checked {{ background-color: {c}; border-color: {c}; color: {fg}; }}\n"
             ));
@@ -888,12 +1006,90 @@ impl App {
 
     /// Apply a change to the store, save the file and redraw.
     pub fn change(&self, f: impl FnOnce(&mut Store)) {
+        let before = self.store.borrow().clone();
         f(&mut self.store.borrow_mut());
         self.store.borrow_mut().ensure_default_calendar();
+        if *self.store.borrow() != before {
+            let mut undo = self.undo.borrow_mut();
+            if undo.len() >= 30 {
+                undo.remove(0);
+            }
+            undo.push(before);
+        }
+        self.changed();
+    }
+
+    fn changed(&self) {
         self.save();
         self.refresh_calendars();
         self.queue_refresh();
         self.schedule_change_sync();
+    }
+
+    /// Take back the last change. The entries get a new change time, so the undo also wins on
+    /// the other devices at the next sync.
+    pub fn undo(&self) {
+        let Some(old) = self.undo.borrow_mut().pop() else {
+            self.set_status("Nothing to undo");
+            return;
+        };
+        {
+            let mut store = self.store.borrow_mut();
+            let t = opencal::model::now();
+            let uids: BTreeSet<String> = store
+                .items
+                .keys()
+                .chain(old.items.keys())
+                .cloned()
+                .collect();
+            for uid in uids {
+                let cur = store.items.get(&uid).cloned();
+                match (old.items.get(&uid), cur) {
+                    (Some(o), Some(c)) if *o == c => {}
+                    (Some(o), cur) if !o.is_deleted() => {
+                        let mut back = o.clone();
+                        if let Some(c) = cur {
+                            back.modified = t.max(c.modified);
+                            back.sequence = c.sequence.max(o.sequence) + 1;
+                            if c.completed.is_some() != o.completed.is_some() {
+                                back.completion_modified = Some(t);
+                            }
+                        }
+                        store.items.insert(uid, back);
+                    }
+                    (_, Some(c)) if !c.is_deleted() => {
+                        store.delete_item(&uid);
+                    }
+                    _ => {}
+                }
+            }
+            let uids: BTreeSet<String> = store
+                .calendars
+                .keys()
+                .chain(old.calendars.keys())
+                .cloned()
+                .collect();
+            for uid in uids {
+                let cur = store.calendars.get(&uid).cloned();
+                match (old.calendars.get(&uid), cur) {
+                    (Some(o), Some(c)) if *o == c => {}
+                    (Some(o), cur) if !o.is_deleted() => {
+                        let mut back = o.clone();
+                        back.modified = t.max(cur.map_or(t, |c| c.modified));
+                        store.calendars.insert(uid, back);
+                    }
+                    (_, Some(mut c)) if !c.is_deleted() => {
+                        c.deleted = Some(t.max(c.modified));
+                        c.modified = t.max(c.modified);
+                        store.calendars.insert(uid, c);
+                    }
+                    _ => {}
+                }
+            }
+            store.ensure_default_calendar();
+        }
+        self.changed();
+        self.set_status("Undid the last change");
     }
 
     /// "Sync after changes": sync a while after the last edit, so a burst of edits is one sync.
@@ -988,6 +1184,8 @@ impl App {
             // instead of replacing, so edits made here meanwhile (e.g. during a sync) survive;
             // every entry carries its own change time, the newest wins.
             let (mut merged, _) = opencal::merge::merge(&self.store.borrow(), &store);
+            // Undoing past this point would also take back what the other program changed.
+            self.undo.borrow_mut().clear();
             merged.prune_tombstones(self.config.borrow().storage.tombstone_days);
             *self.store.borrow_mut() = merged;
             self.save();
@@ -1064,7 +1262,7 @@ impl App {
             (When::DateTime(s), When::DateTime(s + self.event_length()))
         });
         let item = Item::new_event(&self.default_calendar(), "", start, end);
-        editor::open_event(&self.rc(), None, Some(item), None);
+        editor::open_event(&self.rc(), None, Some(item), None, None);
     }
 
     /// Open the editor for an item; `occurrence` is the start of the clicked occurrence.
@@ -1076,9 +1274,29 @@ impl App {
         let Some(item) = self.store.borrow().items.get(uid).cloned() else {
             return;
         };
-        match item.kind {
-            Kind::Event => editor::open_event(&self.rc(), Some(item), None, occurrence),
-            Kind::Task => editor::open_task(&self.rc(), Some(item), None),
+        match (item.kind, occurrence) {
+            (Kind::Event, Some(occ)) if item.rrule.is_some() => {
+                let app = self.rc();
+                widgets::choose(
+                    &self.window,
+                    &format!("Edit \u{201c}{}\u{201d}", item.summary),
+                    "This event repeats.",
+                    &["Only This Occurrence", "All Occurrences", "Cancel"],
+                    move |choice| {
+                        if choice == 0 {
+                            let copy = item.occurrence_copy(occ);
+                            let series = Some((item.uid.clone(), occ));
+                            editor::open_event(&app, None, Some(copy), None, series);
+                        } else if let Some(w) = app.open_editors.borrow().get(&item.uid) {
+                            w.present();
+                        } else {
+                            editor::open_event(&app, Some(item), None, Some(occ), None);
+                        }
+                    },
+                );
+            }
+            (Kind::Event, _) => editor::open_event(&self.rc(), Some(item), None, occurrence, None),
+            (Kind::Task, _) => editor::open_task(&self.rc(), Some(item), None),
         }
     }
 
@@ -1090,26 +1308,65 @@ impl App {
         });
     }
 
-    /// Move (and/or resize) an event by dragging.
+    /// Move (and/or resize) an event; a repeating one as a whole.
     pub fn shift_event(&self, uid: &str, start_by: CDuration, end_by: CDuration) {
         self.change(|s| {
             if let Some(i) = s.items.get_mut(uid) {
-                let shift = |w: When, by: CDuration| match w {
-                    When::Date(d) => When::Date(d + CDuration::days(by.num_days())),
-                    When::DateTime(dt) => When::DateTime(dt + by),
-                };
-                let end = i.effective_end().map(|e| {
-                    if i.is_all_day() {
-                        When::Date(e.date())
-                    } else {
-                        When::DateTime(e)
-                    }
-                });
-                i.start = i.start.map(|w| shift(w, start_by));
-                i.end = end.map(|w| shift(w, end_by));
+                shift_item(i, start_by, end_by);
                 i.touch();
             }
         });
+    }
+
+    /// Move (and/or resize) one occurrence of a repeating event: it leaves the series and
+    /// becomes an event of its own.
+    pub fn move_occurrence(
+        &self,
+        uid: &str,
+        occurrence: NaiveDateTime,
+        start_by: CDuration,
+        end_by: CDuration,
+    ) {
+        self.change(|s| {
+            let Some(series) = s.items.get_mut(uid) else {
+                return;
+            };
+            let mut copy = series.occurrence_copy(occurrence);
+            series.exclude_occurrence(occurrence);
+            shift_item(&mut copy, start_by, end_by);
+            s.add_item(copy);
+        });
+    }
+
+    /// An event was dragged in the day or week view. Asks what to move when it repeats.
+    pub fn drag_event(
+        &self,
+        uid: &str,
+        occurrence: NaiveDateTime,
+        start_by: CDuration,
+        end_by: CDuration,
+    ) {
+        let Some(item) = self.store.borrow().items.get(uid).cloned() else {
+            return;
+        };
+        if item.rrule.is_none() {
+            self.shift_event(uid, start_by, end_by);
+            return;
+        }
+        let app = self.rc();
+        widgets::choose(
+            &self.window,
+            &format!("Change \u{201c}{}\u{201d}", item.summary),
+            "This event repeats.",
+            &["Only This Occurrence", "All Occurrences", "Cancel"],
+            move |choice| {
+                if choice == 0 {
+                    app.move_occurrence(&item.uid, occurrence, start_by, end_by);
+                } else {
+                    app.shift_event(&item.uid, start_by, end_by);
+                }
+            },
+        );
     }
 
     // ------------------------------------------------------------------------------------------
@@ -1303,10 +1560,9 @@ impl App {
             .comments("A local calendar and task manager.\nYour calendar is a plain iCalendar file; sync it with your own commands.")
             .website("https://github.com/TheElevatedOne/opencal")
             .license_type(gtk::License::Gpl30)
-            .logo_icon_name("org.opencal.OpenCal")
+            .logo_icon_name(crate::ICON)
             .build();
-        about.add_css_class("opencal");
-        about.set_decorated(false);
+        widgets::set_window_class(&about);
         about.present();
     }
 
@@ -1326,11 +1582,15 @@ impl App {
             ("Ctrl+1 … Ctrl+5", "Day, Week, Month, Agenda, Tasks"),
             ("F5 / Ctrl+R", "Sync"),
             ("Ctrl+I / Ctrl+E", "Import / export iCalendar"),
+            ("Ctrl+F", "Search events and tasks"),
+            ("Ctrl+Z", "Undo the last change"),
+            ("Ctrl+,", "Settings"),
             ("F9", "Show or hide the sidebar"),
             ("F10", "Menu"),
             ("Ctrl+Q", "Quit"),
             ("Double-click", "New event at that day or time"),
             ("Drag (day/week)", "Create, move or resize events"),
+            ("Right-click", "Menu for a day, an hour or an entry"),
         ];
         for (i, (k, d)) in rows.iter().enumerate() {
             let key = widgets::label(k);
@@ -1338,7 +1598,7 @@ impl App {
             grid.attach(&key, 0, i as i32, 1, 1);
             grid.attach(&widgets::label(d), 1, i as i32, 1, 1);
         }
-        w.set_child(Some(&widgets::titled(&w, &grid)));
+        w.set_child(Some(&grid));
         w.present();
     }
 
@@ -1583,21 +1843,23 @@ impl App {
             let Some(orig) = app.store.borrow().items.get(&uid).cloned() else {
                 return;
             };
-            let mut copy = match orig.kind {
-                Kind::Event => Item::new_event(
+            let mut copy = match (orig.kind, orig.start) {
+                (Kind::Event, Some(start)) => Item::new_event(
                     &orig.calendar,
                     &orig.summary,
-                    orig.start.unwrap(),
-                    orig.end.unwrap_or(orig.start.unwrap()),
+                    start,
+                    orig.end.unwrap_or(start),
                 ),
-                Kind::Task => Item::new_task(&orig.calendar, &orig.summary, orig.due),
+                (Kind::Event, None) => return,
+                (Kind::Task, _) => Item::new_task(&orig.calendar, &orig.summary, orig.due),
             };
             copy.description = orig.description.clone();
             copy.location = orig.location.clone();
             copy.rrule = orig.rrule.clone();
             copy.priority = orig.priority;
+            copy.alarms = orig.alarms.clone();
             match copy.kind {
-                Kind::Event => editor::open_event(&app.rc(), None, Some(copy), None),
+                Kind::Event => editor::open_event(&app.rc(), None, Some(copy), None, None),
                 Kind::Task => editor::open_task(&app.rc(), None, Some(copy)),
             }
         });
@@ -1685,6 +1947,27 @@ impl App {
             s.add_item(done);
             s.add_item(Item::new_task("demo-family", "Book the cabin", None));
         });
+    }
+}
+
+/// Move the start and the end of an event (all-day events by whole days). The removed
+/// occurrences of a repeating event move along with its start.
+fn shift_item(i: &mut Item, start_by: CDuration, end_by: CDuration) {
+    let shift = |w: When, by: CDuration| match w {
+        When::Date(d) => When::Date(d + CDuration::days(by.num_days())),
+        When::DateTime(dt) => When::DateTime(dt + by),
+    };
+    let end = i.effective_end().map(|e| {
+        if i.is_all_day() {
+            When::Date(e.date())
+        } else {
+            When::DateTime(e)
+        }
+    });
+    i.start = i.start.map(|w| shift(w, start_by));
+    i.end = end.map(|w| shift(w, end_by));
+    for ex in &mut i.exdates {
+        *ex = shift(*ex, start_by);
     }
 }
 
