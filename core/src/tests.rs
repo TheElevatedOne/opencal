@@ -234,9 +234,10 @@ STATUS:CANCELLED\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
             (at(2026, 3, 23, 9).naive(), "Weekly"),
         ]
     );
-    // Importing the same file again changes nothing.
-    let mut again = s.clone();
-    assert_eq!(ics::import(&mut again, text, DEFAULT_CALENDAR).unwrap(), 0);
+    // Importing the same file twice adds nothing the second time.
+    let mut mine = Store::new();
+    assert_eq!(ics::import(&mut mine, text, DEFAULT_CALENDAR).unwrap(), 2);
+    assert_eq!(ics::import(&mut mine, text, DEFAULT_CALENDAR).unwrap(), 0);
 }
 
 #[test]
